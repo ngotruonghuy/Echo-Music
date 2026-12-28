@@ -14,13 +14,13 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -28,6 +28,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -107,13 +108,25 @@ fun BottomSheet(
       BackHandler(onBack = state::collapseSoft)
     }
 
-    if (!state.isCollapsed) {
-      BoxWithConstraints(
+    // The expanded content was previously gated on !isCollapsed, so its first
+    // composition (full player tree + effects) all landed in the same frame as
+    // the first drag delta - that dropped frame is the mini->full hitch.
+    // Pre-compose it while the mini player is simply sitting there (sheet not
+    // dismissed), parked offscreen + alpha 0 while collapsed, so a later swipe
+    // or tap only moves an already-laid-out tree. The outer graphicsLayer
+    // already clips it, so the parked copy costs no visible draw.
+    var contentActivated by remember { mutableStateOf(false) }
+    SideEffect { if (!state.isDismissed) contentActivated = true }
+    val currentContent by rememberUpdatedState(content)
+    if (contentActivated) {
+      Box(
         modifier =
           Modifier.fillMaxSize().graphicsLayer {
             alpha = ((state.progress - 0.15f) * 4).coerceIn(0f, 1f)
+            translationY =
+              if (!state.isCollapsed && !state.isDismissed) 0f else size.height
           },
-        content = content,
+        content = { currentContent() },
       )
     }
 
@@ -320,8 +333,13 @@ fun rememberBottomSheetState(
       BottomSheetState(
         draggableState =
           DraggableState { delta ->
+            // rememberCoroutineScope is Main.immediate, so this snap runs inline
+            // on the drag thread; clamp to the animatable bounds.
             coroutineScope.launch {
-              animatable.snapTo(animatable.value - with(density) { delta.toDp() })
+              animatable.snapTo(
+                (animatable.value - with(density) { delta.toDp() })
+                  .coerceIn(animatable.lowerBound!!, animatable.upperBound!!),
+              )
             }
           },
         anchor = { previousAnchor },

@@ -1683,20 +1683,6 @@ class MainActivity : ComponentActivity() {
                   val navSlideDistance =
                     bottomInset + FloatingToolbarBottomPadding + NavigationBarHeight
 
-                  val navOffsetY =
-                    if (navigationBarHeight == 0.dp) {
-                      navSlideDistance
-                    } else {
-                      val slideOffset =
-                        navSlideDistance * playerBottomSheetState.progress.coerceIn(0f, 1f)
-                      val hideOffset =
-                        navSlideDistance *
-                          (1 -
-                            navigationBarHeight.coerceAtMost(NavigationBarHeight) /
-                              NavigationBarHeight)
-                      slideOffset + hideOffset
-                    }
-
                   if (useFloatingNavBar) {
                     AppFloatingNavBar(
                       navigationItems = navigationItems,
