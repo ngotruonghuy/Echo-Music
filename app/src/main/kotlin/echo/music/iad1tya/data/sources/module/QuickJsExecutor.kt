@@ -398,11 +398,18 @@ object QuickJsExecutor {
   }
 
   private fun resolveUrl(url: String, base: String): String {
-    if (url.startsWith("http://") || url.startsWith("https://")) return url
+    // Hardened: module fetch is HTTPS-only. A module may not downgrade to cleartext
+    // or redirect its traffic to an arbitrary insecure endpoint; relative URLs
+    // resolve against the (HTTPS) module origin.
+    if (url.startsWith("http://")) {
+      throw IllegalArgumentException("Refusing cleartext module fetch: " + url.take(80))
+    }
+    if (url.startsWith("https://")) return url
     if (base.isEmpty()) return url
     return if (url.startsWith("/")) {
       val scheme = base.substringBefore("://")
       val host = base.substringAfter("://").substringBefore("/")
+      require(scheme.equals("https", ignoreCase = true)) { "Module base must be HTTPS" }
       "$scheme://$host$url"
     } else {
       "$base/$url"

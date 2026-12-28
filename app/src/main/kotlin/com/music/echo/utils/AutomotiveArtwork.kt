@@ -108,7 +108,8 @@ object AutomotiveArtwork {
       } catch (e: IllegalArgumentException) {
         return null
       }
-    if (!url.startsWith("https://") && !url.startsWith("http://")) return null
+    // Hardened: exported provider only ever fetches HTTPS artwork.
+    if (!url.startsWith("https://")) return null
     val expected = sign(context, url).toByteArray()
     return url.takeIf { MessageDigest.isEqual(expected, segments[2].toByteArray()) }
   }

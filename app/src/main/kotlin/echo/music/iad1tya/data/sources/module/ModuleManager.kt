@@ -138,6 +138,16 @@ class ModuleManager(
             "$base/${module.download}"
           }
 
+        // Hardened: remote code is only accepted over HTTPS, within a size cap, and
+        // must match the SHA-256 pinned in the module index when one is published.
+        // Modules without a published hash are refused (fail closed).
+        val parsedUrl = java.net.URI(downloadUrl)
+        require(parsedUrl.scheme.equals("https", ignoreCase = true)) {
+          "Refusing non-HTTPS module URL for ${module.id}"
+        }
+        require(module.sha256.isNotBlank()) {
+          "Refusing unverified module ${module.id}: no SHA-256 published in the index"
+        }
         Timber.tag(TAG).d("  Resolved download URL: %s", redactModuleUrl(downloadUrl))
         val request = Request.Builder().url(downloadUrl).build()
         val jsCode =
@@ -145,7 +155,15 @@ class ModuleManager(
             if (!resp.isSuccessful) {
               throw Exception("HTTP ${resp.code} downloading module ${module.id}")
             }
-            resp.body?.string() ?: throw Exception("Empty body for module ${module.id}")
+            val bytes = resp.body?.bytes() ?: throw Exception("Empty body for module ${module.id}")
+            require(bytes.size in 1..MAX_MODULE_BYTES) { "Module size out of bounds for ${module.id}" }
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            val actual =
+              digest.joinToString("") { "%02x".format(it) }
+            require(actual.equals(module.sha256.trim().lowercase())) {
+              "SHA-256 mismatch for module ${module.id}; refusing to execute"
+            }
+            bytes.toString(Charsets.UTF_8)
           }
         val baseUrl = downloadUrl.substringBeforeLast("/")
 
@@ -298,6 +316,7 @@ class ModuleManager(
 
   private companion object {
     const val TAG = "ModuleManager"
+    const val MAX_MODULE_BYTES = 2 * 1024 * 1024
     const val INDEX_TTL_MS = 10 * 60 * 1000L
     const val SEARCH_TTL_MS = 10 * 60 * 1000L
     const val STREAM_TTL_MS = 5 * 60 * 1000L

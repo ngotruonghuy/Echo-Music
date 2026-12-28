@@ -55,7 +55,7 @@ constructor(
   ) {
     viewModelScope.launch(Dispatchers.IO) {
       context.dataStore.edit { settings ->
-        settings[InnerTubeCookieKey] = cookie
+        settings[InnerTubeCookieKey] = echo.music.iad1tya.utils.SecureSecrets.encode(cookie)
         settings[VisitorDataKey] = visitorData
         settings[DataSyncIdKey] = dataSyncId
         settings[AccountNameKey] = accountName

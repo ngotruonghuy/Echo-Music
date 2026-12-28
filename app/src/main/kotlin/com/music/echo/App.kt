@@ -241,6 +241,19 @@ class App : Application(), SingletonImageLoader.Factory, Configuration.Provider 
   }
 
   private fun observeSettingsChanges() {
+    // One-time migration: encrypt any legacy plaintext cookie at rest.
+    applicationScope.launch(Dispatchers.IO) {
+      try {
+        val raw = dataStore.data.first()[InnerTubeCookieKey]
+        if (!raw.isNullOrEmpty() && !echo.music.iad1tya.utils.SecureSecrets.isEncoded(raw)) {
+          dataStore.edit { settings ->
+            settings[InnerTubeCookieKey] = echo.music.iad1tya.utils.SecureSecrets.encode(raw)
+          }
+        }
+      } catch (e: Exception) {
+        Timber.e(e, "Cookie migration failed")
+      }
+    }
     applicationScope.launch(Dispatchers.IO) {
       dataStore.data
         .map {
@@ -288,7 +301,7 @@ class App : Application(), SingletonImageLoader.Factory, Configuration.Provider 
       dataStore.data
         .map {
           (try {
-            it[InnerTubeCookieKey]
+            echo.music.iad1tya.utils.SecureSecrets.decode(it[InnerTubeCookieKey])
           } catch (e: Exception) {
             null
           })
@@ -436,14 +449,14 @@ class App : Application(), SingletonImageLoader.Factory, Configuration.Provider 
 
       Timber.d("forgetAccount: Clearing YouTube object auth state")
       Timber.d(
-        "forgetAccount: Before - cookie=${YouTube.cookie?.take(50)}, visitorData=${YouTube.visitorData?.take(20)}, dataSyncId=${YouTube.dataSyncId?.take(20)}",
+        "forgetAccount: Before - cookiePresent=${!YouTube.cookie.isNullOrEmpty()}",
       )
       YouTube.cookie = null
       YouTube.visitorData = null
       YouTube.dataSyncId = null
       echo.music.iad1tya.utils.InnerTubeXResolver.onSessionChanged()
       Timber.d(
-        "forgetAccount: After - cookie=${YouTube.cookie}, visitorData=${YouTube.visitorData}, dataSyncId=${YouTube.dataSyncId}",
+        "forgetAccount: After - cookie cleared",
       )
 
       Timber.d("forgetAccount: Clearing WebView CookieManager")

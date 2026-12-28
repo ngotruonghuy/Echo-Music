@@ -181,7 +181,7 @@ constructor(
         context.dataStore.data
           .map {
             (try {
-              it[InnerTubeCookieKey]
+              echo.music.iad1tya.utils.SecureSecrets.decode(it[InnerTubeCookieKey])
             } catch (e: Exception) {
               null
             })

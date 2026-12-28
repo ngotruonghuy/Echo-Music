@@ -19,6 +19,7 @@ data class SpineModule(
   @SerialName("size") val size: Long = 0,
   @SerialName("sizeLabel") val sizeLabel: String = "",
   @SerialName("download") val download: String = "",
+  @SerialName("sha256") val sha256: String = "",
   @SerialName("logo") val logo: String? = null,
   @SerialName("icon") val icon: String? = null,
   @SerialName("lastUpdated") val lastUpdated: String = "",

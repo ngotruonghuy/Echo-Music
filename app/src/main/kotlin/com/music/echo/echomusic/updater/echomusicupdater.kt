@@ -316,41 +316,17 @@ fun UpdateScreen(navController: NavHostController) {
                 AnimatedActionButton(
                   text =
                     if (isDownloading) "${(downloadProgress * 100).toInt()}%"
-                    else if (isDownloadComplete) stringResource(R.string.install)
+                    else if (isDownloadComplete) stringResource(R.string.download_completed)
                     else stringResource(R.string.update_available),
                   onClick = {
                     if (isDownloadComplete) {
-                      val file = downloadedFile
-                      if (file == null || !file.exists()) {
-                        isDownloadComplete = false
-                        downloadedFile = null
-                        downloadProgress = 0f
-                        return@AnimatedActionButton
-                      }
-                      file.let { f ->
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                          if (!context.packageManager.canRequestPackageInstalls()) {
-                            val intent =
-                              Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
-                                .apply { data = Uri.parse("package:${context.packageName}") }
-                            context.startActivity(intent)
-                            return@let
-                          }
-                        }
-                        val uri =
-                          FileProvider.getUriForFile(
-                            context,
-                            "${context.packageName}.FileProvider",
-                            file,
-                          )
-                        val installIntent =
-                          Intent(Intent.ACTION_VIEW).apply {
-                            setDataAndType(uri, "application/vnd.android.package-archive")
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                          }
-                        ContextCompat.startActivity(context, installIntent, null)
-                      }
+                      // Hardened: the app never installs APKs itself. The downloaded file is
+                      // left in place for the user; opening the browser download page is the
+                      // supported update path (Android verifies the signing certificate).
+                      val browserIntent =
+                        Intent(Intent.ACTION_VIEW, Uri.parse("https://echomusic.fun"))
+                      ContextCompat.startActivity(context, browserIntent, null)
+                      return@AnimatedActionButton
                     } else {
                       val urlToDownload =
                         currentStatus.apkUrl

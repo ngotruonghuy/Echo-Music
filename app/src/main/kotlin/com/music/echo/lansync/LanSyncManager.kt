@@ -1459,7 +1459,7 @@ class LanSyncManager private constructor(private val appContext: Context) {
     val prefsData = appContext.dataStore.data.first()
 
     // 1. Google Account
-    val cookie = prefsData[InnerTubeCookieKey].orEmpty()
+    val cookie = echo.music.iad1tya.utils.SecureSecrets.decode(prefsData[InnerTubeCookieKey]).orEmpty()
     val acctName = prefsData[AccountNameKey].orEmpty()
     val acctEmail = prefsData[AccountEmailKey].orEmpty()
     val acctHandle = prefsData[AccountChannelHandleKey].orEmpty()
@@ -1609,10 +1609,10 @@ class LanSyncManager private constructor(private val appContext: Context) {
       val email = acctObj.optString("email")
       val handle = acctObj.optString("channelHandle")
       if (cookie.isNotBlank()) {
-        val currentCookie = appContext.dataStore.data.first()[InnerTubeCookieKey].orEmpty()
+        val currentCookie = echo.music.iad1tya.utils.SecureSecrets.decode(appContext.dataStore.data.first()[InnerTubeCookieKey]).orEmpty()
         if (currentCookie.isBlank()) {
           appContext.dataStore.edit { p ->
-            p[InnerTubeCookieKey] = cookie
+            p[InnerTubeCookieKey] = echo.music.iad1tya.utils.SecureSecrets.encode(cookie)
             if (name.isNotBlank()) p[AccountNameKey] = name
             if (email.isNotBlank()) p[AccountEmailKey] = email
             if (handle.isNotBlank()) p[AccountChannelHandleKey] = handle

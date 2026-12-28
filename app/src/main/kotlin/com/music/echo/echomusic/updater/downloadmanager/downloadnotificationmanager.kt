@@ -173,19 +173,10 @@ object DownloadNotificationManager {
 
   @RequiresApi(Build.VERSION_CODES.BAKLAVA)
   private fun showDownloadCompleteModern(version: String, filePath: String) {
+    // Hardened: never offer in-app APK installation. Open the official site instead.
     val installIntent =
-      Intent(Intent.ACTION_VIEW).apply {
-        setDataAndType(
-          androidx.core.content.FileProvider.getUriForFile(
-            appContext,
-            "${appContext.packageName}.FileProvider",
-            java.io.File(filePath),
-          ),
-          "application/vnd.android.package-archive",
-        )
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      }
+      Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://echomusic.fun"))
+        .apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
 
     val pendingIntent =
       PendingIntent.getActivity(
@@ -217,7 +208,7 @@ object DownloadNotificationManager {
       Notification.Builder(appContext, CHANNEL_ID)
         .setSmallIcon(R.drawable.updated)
         .setContentTitle(appContext.getString(R.string.update_ready))
-        .setContentText(appContext.getString(R.string.tap_to_install_version, version))
+        .setContentText(appContext.getString(R.string.download_completed, version))
         .setAutoCancel(true)
         .setContentIntent(pendingIntent)
         .setStyle(progressStyle)
@@ -289,19 +280,10 @@ object DownloadNotificationManager {
   }
 
   private fun showDownloadCompleteLegacy(version: String, filePath: String) {
+    // Hardened: never offer in-app APK installation. Open the official site instead.
     val installIntent =
-      Intent(Intent.ACTION_VIEW).apply {
-        setDataAndType(
-          androidx.core.content.FileProvider.getUriForFile(
-            appContext,
-            "${appContext.packageName}.FileProvider",
-            java.io.File(filePath),
-          ),
-          "application/vnd.android.package-archive",
-        )
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      }
+      Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://echomusic.fun"))
+        .apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
 
     val pendingIntent =
       PendingIntent.getActivity(
@@ -315,7 +297,7 @@ object DownloadNotificationManager {
       NotificationCompat.Builder(appContext, CHANNEL_ID)
         .setSmallIcon(R.drawable.updated)
         .setContentTitle(appContext.getString(R.string.update_ready))
-        .setContentText(appContext.getString(R.string.tap_to_install_version, version))
+        .setContentText(appContext.getString(R.string.download_completed, version))
         .setProgress(0, 0, false)
         .setAutoCancel(true)
         .setContentIntent(pendingIntent)

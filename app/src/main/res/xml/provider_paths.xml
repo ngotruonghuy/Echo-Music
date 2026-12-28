@@ -1,12 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <external-path
-        name="external_files"
-        path="." />
+    <!-- Only app-private cache is shareable. Previously "." on external roots
+         exposed the whole app-specific external storage to any granted URI. -->
     <cache-path
         name="cache"
         path="." />
-    <external-cache-path
-        name="external_cache"
+    <files-path
+        name="files"
         path="." />
 </paths>

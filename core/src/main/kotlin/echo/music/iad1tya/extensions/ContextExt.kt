@@ -6,6 +6,7 @@ import android.net.NetworkCapabilities
 import com.music.innertube.utils.parseCookieString
 import echo.music.iad1tya.constants.InnerTubeCookieKey
 import echo.music.iad1tya.constants.YtmSyncKey
+import echo.music.iad1tya.utils.SecureSecrets
 import echo.music.iad1tya.utils.dataStore
 import echo.music.iad1tya.utils.get
 import kotlinx.coroutines.runBlocking
@@ -16,7 +17,7 @@ fun Context.isSyncEnabled(): Boolean {
 
 fun Context.isUserLoggedIn(): Boolean {
   return runBlocking {
-    val cookie = dataStore[InnerTubeCookieKey] ?: ""
+    val cookie = SecureSecrets.decode(dataStore[InnerTubeCookieKey]) ?: ""
     "SAPISID" in parseCookieString(cookie) && isInternetConnected()
   }
 }

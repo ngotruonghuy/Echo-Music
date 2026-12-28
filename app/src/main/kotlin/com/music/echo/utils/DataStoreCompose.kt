@@ -8,7 +8,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import echo.music.iad1tya.constants.InnerTubeCookieKey
 import echo.music.iad1tya.extensions.toEnum
+import echo.music.iad1tya.utils.SecureSecrets
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -27,7 +29,12 @@ fun <T> rememberPreference(
           .map { prefs ->
             val value =
               try {
-                prefs[key]
+                val raw = prefs[key]
+                if (key == InnerTubeCookieKey && raw is String) {
+                  SecureSecrets.decode(raw)
+                } else {
+                  @Suppress("UNCHECKED_CAST") (raw as? T)
+                }
               } catch (e: Exception) {
                 null
               }
@@ -51,7 +58,18 @@ fun <T> rememberPreference(
       override var value: T
         get() = state.value
         set(value) {
-          coroutineScope.launch { context.dataStore.edit { it[key] = value } }
+          coroutineScope.launch {
+            context.dataStore.edit {
+              @Suppress("UNCHECKED_CAST")
+              val stored =
+                if (key == InnerTubeCookieKey && value is String) {
+                  SecureSecrets.encode(value)
+                } else {
+                  value
+                }
+              it[key] = stored as T
+            }
+          }
         }
 
       override fun component1() = value
