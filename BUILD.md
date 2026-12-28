@@ -58,8 +58,25 @@ If this succeeds, your setup is correct.
 
 ## 5. Build the APK
 
+### Which variant to use?
+
+This project has two **flavor dimensions**: `variant` (`foss` / `gms`) and `abi` (`universal` / `arm64` / `armeabi` / `x86` / `x86_64`).
+
+- **FOSS (recommended for most users):** no Google Play Services, no Firebase analytics/crashlytics, no Google Cast. Use `assembleUniversalFossDebug` (or the smaller `assembleArm64FossDebug` on an arm64 phone).
+- **GMS:** includes Google Play Services, Firebase Analytics/Crashlytics, Google Cast, and Play location services. Only needed for Cast to TV/Chromecast or precise GPS weather context. Use `assembleUniversalGmsDebug`.
+
+All modern phones with Snapdragon 8 Gen 2, Dimensity 8400 Ultra, etc. are **arm64-v8a**. Check yours with CPU-Z (SoC tab → ABI), or `adb shell getprop ro.product.cpu.abi`. The `universal` APK works on any phone but is larger; `arm64` is smaller and only installs on arm64 devices.
+
 ```bash
 ./gradlew assembleUniversalGmsDebug
+```
+
+For the FOSS build used in this hardened setup (smaller, no Google telemetry):
+
+```bash
+./gradlew :app:assembleUniversalFossDebug
+# or, smaller arm64-only APK for Snapdragon 8 Gen 2 / Dimensity 8400 Ultra phones:
+./gradlew :app:assembleArm64FossDebug
 ```
 
 When it finishes, locate the APK:
@@ -75,9 +92,10 @@ Copy the APK to your phone and install it, or install it directly over USB
 ./gradlew installUniversalGmsDebug
 ```
 
-> Always use the **Universal GMS** variant for development builds
-> (`assembleUniversalGmsDebug` / `installUniversalGmsDebug`). The app ships
-> as a single GMS build variant; there is no FOSS flavor.
+> For development builds, prefer **FOSS** (`assembleUniversalFossDebug` /
+> `installUniversalFossDebug`) unless you specifically need GMS-only features
+> (Cast, Firebase, Play location). Both flavors exist: `foss` (default, no
+> Google Play Services) and `gms` (with Google services).
 
 ## 6. Run the tests (optional)
 
