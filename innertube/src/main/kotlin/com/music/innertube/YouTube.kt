@@ -78,6 +78,7 @@ import java.net.Proxy
 import kotlin.random.Random
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -1195,13 +1196,13 @@ object YouTube {
     continuation: String? = null,
     browseId: String = "FEmusic_home",
     params: String? = null,
+    country: String? = null,
   ): Result<HomePage> = runCatching {
     if (continuation != null) {
       return@runCatching homeContinuation(continuation).getOrThrow()
     }
 
-    val response =
-      innerTube.browse(WEB_REMIX, browseId = browseId, params = params).body<BrowseResponse>()
+    val response = browseResponse(browseId = browseId, params = params, country = country)
     val continuation =
       response.contents
         ?.singleColumnBrowseResultsRenderer
@@ -1252,8 +1253,8 @@ object YouTube {
     )
   }
 
-  suspend fun explore(): Result<ExplorePage> = runCatching {
-    val response = innerTube.browse(WEB_REMIX, browseId = "FEmusic_explore").body<BrowseResponse>()
+  suspend fun explore(country: String? = null): Result<ExplorePage> = runCatching {
+    val response = browseResponse(browseId = "FEmusic_explore", country = country)
     ExplorePage(
       newReleaseAlbums =
         response.contents
@@ -1306,9 +1307,10 @@ object YouTube {
     )
   }
 
-  suspend fun newReleaseAlbums(): Result<List<AlbumItem>> = runCatching {
+  suspend fun newReleaseAlbums(country: String? = null): Result<List<AlbumItem>> =
+    runCatching {
     val response =
-      innerTube.browse(WEB_REMIX, browseId = "FEmusic_new_releases_albums").body<BrowseResponse>()
+      browseResponse(browseId = "FEmusic_new_releases_albums", country = country)
     response.contents
       ?.singleColumnBrowseResultsRenderer
       ?.tabs
@@ -1537,6 +1539,43 @@ object YouTube {
     }
 
     LibraryPage(items = items, continuation = null)
+  }
+
+  /**
+   * Browse with an explicit country selection, like the charts page. YouTube only honours the
+   * country menu when it is sent as formData (selectedValues); the request locale alone is
+   * ignored for signed-in Home / New Releases, so those kept showing the account/IP country
+   * even after the content country was changed. Falls back to a plain browse (locale only)
+   * when YouTube does not accept the country for this page, so Home never ends up empty.
+   */
+  private suspend fun browseResponse(
+    browseId: String,
+    params: String? = null,
+    country: String? = null,
+  ): BrowseResponse {
+    val code = country?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+    if (code == null) {
+      return innerTube.browse(WEB_REMIX, browseId = browseId, params = params).body()
+    }
+    return try {
+      val response =
+        innerTube
+          .browse(
+            WEB_REMIX,
+            browseId = browseId,
+            params = params,
+            formData = BrowseBody.FormData(listOf(code)),
+          )
+          .body<BrowseResponse>()
+      if (response.contents == null) {
+        throw IllegalStateException("Empty browse response for country $code")
+      }
+      response
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      innerTube.browse(WEB_REMIX, browseId = browseId, params = params).body()
+    }
   }
 
   /**

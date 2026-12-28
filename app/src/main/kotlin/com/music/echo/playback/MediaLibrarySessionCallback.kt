@@ -1964,15 +1964,30 @@ constructor(
     return refreshHome()
   }
 
+  /** Content country for Auto Home requests; null (system) lets YouTube use the locale. */
+  private fun autoContentCountry(): String? =
+    context.dataStore
+      .get(echo.music.iad1tya.constants.ContentCountryKey)
+      ?.takeIf { it.isNotBlank() && it != echo.music.iad1tya.constants.SYSTEM_DEFAULT }
+
   /**
    * Identifies the signed-in account, so one account's personalized shelves are never shown to
    * another. Read from DataStore rather than [YouTube.dataSyncId], which is still unset for a
    * moment after a cold start.
    */
-  private fun homeAccountKey(): String =
-    MessageDigest.getInstance("SHA-256")
-      .digest(context.dataStore.get(DataSyncIdKey, "").toByteArray())
+  private fun homeAccountKey(): String {
+    val raw =
+      context.dataStore.get(DataSyncIdKey, "") +
+        "|" +
+        (context.dataStore.get(echo.music.iad1tya.constants.ContentCountryKey)
+          ?: echo.music.iad1tya.constants.SYSTEM_DEFAULT)
+    // The content country is part of the key: a snapshot built for one country must not be
+    // served after the user switches countries, or Auto keeps showing the old country's
+    // shelves (merged in) long after the setting changed.
+    return MessageDigest.getInstance("SHA-256")
+      .digest(raw.toByteArray())
       .joinToString("") { "%02x".format(it) }
+  }
 
   /**
    * Makes [cachedHome] belong to [account]: on first use, or after a sign-out or account switch
@@ -2119,7 +2134,9 @@ constructor(
     // homeRefreshing flag) active forever.
     val first =
       try {
-        withTimeoutOrNull(HOME_FIRST_PAGE_TIMEOUT_MS) { YouTube.home().getOrNull() }
+        withTimeoutOrNull(HOME_FIRST_PAGE_TIMEOUT_MS) {
+          YouTube.home(country = autoContentCountry()).getOrNull()
+        }
       } catch (e: Exception) {
         reportException(e)
         null

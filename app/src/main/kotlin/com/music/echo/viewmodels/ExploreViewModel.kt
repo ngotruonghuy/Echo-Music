@@ -8,7 +8,9 @@ import com.music.innertube.models.filterExplicit
 import com.music.innertube.pages.ExplorePage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import echo.music.iad1tya.constants.ContentCountryKey
 import echo.music.iad1tya.constants.HideExplicitKey
+import echo.music.iad1tya.constants.SYSTEM_DEFAULT
 import echo.music.iad1tya.db.MusicDatabase
 import echo.music.iad1tya.utils.dataStore
 import echo.music.iad1tya.utils.get
@@ -16,7 +18,10 @@ import echo.music.iad1tya.utils.reportException
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @HiltViewModel
@@ -28,8 +33,13 @@ constructor(
 ) : ViewModel() {
   val explorePage = MutableStateFlow<ExplorePage?>(null)
 
+  private fun contentCountry(): String? =
+    context.dataStore
+      .get(ContentCountryKey)
+      ?.takeIf { it.isNotBlank() && it != SYSTEM_DEFAULT }
+
   private suspend fun load() {
-    YouTube.explore()
+    YouTube.explore(country = contentCountry())
       .onSuccess { page ->
         val artists: MutableMap<Int, String> = mutableMapOf()
         val favouriteArtists: MutableMap<Int, String> = mutableMapOf()
@@ -67,5 +77,16 @@ constructor(
 
   init {
     viewModelScope.launch(Dispatchers.IO) { load() }
+    // Refetch when the content country changes, instead of keeping the old country's albums.
+    viewModelScope.launch(Dispatchers.IO) {
+      context.dataStore.data
+        .map { it[ContentCountryKey] ?: SYSTEM_DEFAULT }
+        .distinctUntilChanged()
+        .drop(1)
+        .collect {
+          explorePage.value = null
+          load()
+        }
+    }
   }
 }

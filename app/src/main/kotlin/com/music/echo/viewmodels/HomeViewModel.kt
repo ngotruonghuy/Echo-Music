@@ -33,6 +33,8 @@ import echo.music.iad1tya.constants.QuickPicksKey
 import echo.music.iad1tya.constants.RecommendationSource
 import echo.music.iad1tya.constants.RecommendationSourceKey
 import echo.music.iad1tya.constants.ShowHomeCommunityKey
+import echo.music.iad1tya.constants.ContentCountryKey
+import echo.music.iad1tya.constants.SYSTEM_DEFAULT
 import echo.music.iad1tya.constants.ShowHomeHeroCarouselKey
 import echo.music.iad1tya.constants.SongSortType
 import echo.music.iad1tya.db.MusicDatabase
@@ -724,6 +726,12 @@ constructor(
     }
   }
 
+  /** Content country to request Home/Explore for; null (system) lets YouTube use the locale. */
+  private fun contentCountry(): String? =
+    context.dataStore
+      .get(ContentCountryKey)
+      ?.takeIf { it.isNotBlank() && it != SYSTEM_DEFAULT }
+
   private suspend fun loadNetworkDataPhase() {
     val hideExplicit = context.dataStore.get(HideExplicitKey, false)
     val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
@@ -740,7 +748,7 @@ constructor(
       }
       launch(Dispatchers.IO) { loadSimilarRecommendations() }
       launch(Dispatchers.IO) {
-        YouTube.home()
+        YouTube.home(country = contentCountry())
           .onSuccess { page ->
             homePage.value =
               page.copy(
@@ -762,7 +770,7 @@ constructor(
           .onFailure { reportException(it) }
       }
       launch(Dispatchers.IO) {
-        YouTube.explore()
+        YouTube.explore(country = contentCountry())
           .onSuccess { page ->
             explorePage.value =
               page.copy(newReleaseAlbums = page.newReleaseAlbums.filterExplicit(hideExplicit))
@@ -874,7 +882,8 @@ constructor(
     val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
     val browseId = chip.endpoint?.browseId ?: "FEmusic_home"
     val nextSections =
-      YouTube.home(browseId = browseId, params = chip.endpoint?.params).getOrNull() ?: return
+      YouTube.home(browseId = browseId, params = chip.endpoint?.params, country = contentCountry())
+        .getOrNull() ?: return
 
     val isPodcastChip = chip.title.contains("podcast", ignoreCase = true)
 
@@ -1097,6 +1106,23 @@ constructor(
     }
 
     viewModelScope.launch(Dispatchers.IO) { syncUtils.tryAutoSync() }
+
+    // Changing the content country must refetch Home/Explore with the new country at once;
+    // Previously the already-loaded feed (and its sections) stayed until the next restart,
+    // and YouTube ignored the request locale alone for signed-in accounts.
+    viewModelScope.launch(Dispatchers.IO) {
+      context.dataStore.data
+        .map { it[ContentCountryKey] ?: SYSTEM_DEFAULT }
+        .distinctUntilChanged()
+        .drop(1)
+        .collect {
+          selectedChip.value = null
+          previousHomePage.value = null
+          homePage.value = null
+          explorePage.value = null
+          load()
+        }
+    }
 
     viewModelScope.launch(Dispatchers.IO) {
       context.dataStore.data
