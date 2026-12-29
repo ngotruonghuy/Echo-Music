@@ -64,6 +64,8 @@ data class AlbumItem(
   override val thumbnail: String,
   override val explicit: Boolean = false,
   val description: String? = null,
+  /** Release kind as YouTube Music labels it: "Album", "Single", "EP". */
+  val releaseType: String? = null,
 ) : YTItem() {
   override val shareLink: String
     get() = "https://share.echomusic.fun/playlist?list=$playlistId"

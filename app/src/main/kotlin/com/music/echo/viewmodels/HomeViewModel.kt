@@ -34,6 +34,7 @@ import echo.music.iad1tya.constants.RecommendationSource
 import echo.music.iad1tya.constants.RecommendationSourceKey
 import echo.music.iad1tya.constants.ShowHomeCommunityKey
 import echo.music.iad1tya.constants.ContentCountryKey
+import echo.music.iad1tya.constants.NewReleaseCountryKey
 import echo.music.iad1tya.constants.SYSTEM_DEFAULT
 import echo.music.iad1tya.constants.ShowHomeHeroCarouselKey
 import echo.music.iad1tya.constants.SongSortType
@@ -733,9 +734,15 @@ constructor(
       .get(ContentCountryKey)
       ?.takeIf { it.isNotBlank() && it != SYSTEM_DEFAULT }
 
+  private fun newReleaseCountry(): String? =
+    context.dataStore
+      .get(NewReleaseCountryKey)
+      ?.takeIf { it.isNotBlank() }
+      ?: contentCountry()
+
   private suspend fun loadNewReleaseAlbums() {
     val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-    YouTube.newReleaseAlbums(country = contentCountry())
+    YouTube.newReleaseAlbums(country = newReleaseCountry())
       .onSuccess { albums ->
         val artists: MutableMap<Int, String> = mutableMapOf()
         val favouriteArtists: MutableMap<Int, String> = mutableMapOf()
@@ -1103,6 +1110,14 @@ constructor(
 
     // The optional sections follow their settings at once: turned on, they load without a
     // refresh of Home; turned off, their data is dropped.
+    // Changing the New Releases country refreshes the Home row without pulling to refresh.
+    viewModelScope.launch(Dispatchers.IO) {
+      context.dataStore.data
+        .map { it[NewReleaseCountryKey] }
+        .distinctUntilChanged()
+        .drop(1)
+        .collect { loadNewReleaseAlbums() }
+    }
     viewModelScope.launch(Dispatchers.IO) {
       context.dataStore.data
         .map { it[ShowHomeCommunityKey] ?: false }

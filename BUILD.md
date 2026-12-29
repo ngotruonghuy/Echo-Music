@@ -77,6 +77,7 @@ For the FOSS build used in this hardened setup (smaller, no Google telemetry):
 ./gradlew :app:assembleUniversalFossDebug
 # or, smaller arm64-only APK for Snapdragon 8 Gen 2 / Dimensity 8400 Ultra phones:
 ./gradlew :app:assembleArm64FossDebug
+./gradlew :app:assembleArm64GmsDebug
 ```
 
 When it finishes, locate the APK:

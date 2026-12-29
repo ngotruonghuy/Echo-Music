@@ -60,6 +60,7 @@ import com.music.innertube.pages.LibraryContinuationPage
 import com.music.innertube.pages.LibraryPage
 import com.music.innertube.pages.MoodAndGenres
 import com.music.innertube.pages.NewReleaseAlbumPage
+import com.music.innertube.pages.NewReleaseVideoPage
 import com.music.innertube.pages.NextPage
 import com.music.innertube.pages.NextResult
 import com.music.innertube.pages.PlaylistContinuationPage
@@ -1310,7 +1311,9 @@ object YouTube {
   suspend fun newReleaseAlbums(country: String? = null): Result<List<AlbumItem>> =
     runCatching {
     val response =
-      browseResponse(browseId = "FEmusic_new_releases_albums", country = country)
+      // English labels keep the release type ("Album"/"Single"/"EP") stable across locales so
+      // callers can filter Singles without depending on the UI language.
+      browseResponse(browseId = "FEmusic_new_releases_albums", country = country, language = "en")
     response.contents
       ?.singleColumnBrowseResultsRenderer
       ?.tabs
@@ -1324,6 +1327,28 @@ object YouTube {
       ?.items
       ?.mapNotNull { it.musicTwoRowItemRenderer }
       ?.mapNotNull(NewReleaseAlbumPage::fromMusicTwoRowItemRenderer)
+      .orEmpty()
+  }
+
+  /**
+   * YouTube Music's "New music videos" feed for [country]. Unlike the albums grid this is a real
+   * per-track feed, so the Songs view uses it directly instead of guessing Singles from labels.
+   */
+  suspend fun newReleaseVideos(country: String? = null): Result<List<SongItem>> = runCatching {
+    val response = browseResponse(browseId = "FEmusic_new_releases_videos", country = country)
+    response.contents
+      ?.singleColumnBrowseResultsRenderer
+      ?.tabs
+      ?.firstOrNull()
+      ?.tabRenderer
+      ?.content
+      ?.sectionListRenderer
+      ?.contents
+      ?.firstOrNull()
+      ?.gridRenderer
+      ?.items
+      ?.mapNotNull { it.musicTwoRowItemRenderer }
+      ?.mapNotNull(NewReleaseVideoPage::fromMusicTwoRowItemRenderer)
       .orEmpty()
   }
 
@@ -1552,19 +1577,22 @@ object YouTube {
     browseId: String,
     params: String? = null,
     country: String? = null,
+    language: String? = null,
   ): BrowseResponse {
     val code = country?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
-    if (code == null) {
+    val hl = language?.takeIf { it.isNotBlank() } ?: innerTube.locale.hl
+    if (code == null && language == null) {
       return innerTube.browse(WEB_REMIX, browseId = browseId, params = params).body()
     }
     // Guest + explicit country: the stored visitorData was minted for the IP country and
     // overrides "gl" server-side (verified live: same gl, with visitorData the feed barely
     // changes; without it only ~34/60 top items overlap between US and VN). So for guests
     // drop visitorData and send the chosen country as the request locale gl. Signed-in
-    // requests keep their session (visitorData + dataSyncId) untouched.
+    // requests keep their session (visitorData + dataSyncId) but also send the chosen gl,
+    // otherwise the picker would be a no-op for signed-in users.
     val isGuest = innerTube.cookie.isNullOrEmpty()
-    val localeOverride =
-      if (isGuest) YouTubeLocale(gl = code, hl = innerTube.locale.hl) else null
+    val localeOverride = YouTubeLocale(gl = code ?: innerTube.locale.gl, hl = hl)
+    val dropVisitor = isGuest && code != null
     return try {
       val response =
         innerTube
@@ -1572,14 +1600,14 @@ object YouTube {
             WEB_REMIX,
             browseId = browseId,
             params = params,
-            formData = BrowseBody.FormData(listOf(code)),
+            formData = code?.let { BrowseBody.FormData(listOf(it)) },
             localeOverride = localeOverride,
             visitorIdOverride = null,
-            useVisitorIdOverride = isGuest,
+            useVisitorIdOverride = dropVisitor,
           )
           .body<BrowseResponse>()
       if (response.contents == null) {
-        throw IllegalStateException("Empty browse response for country $code")
+        throw IllegalStateException("Empty browse response for country $code (hl=$hl)")
       }
       response
     } catch (e: CancellationException) {

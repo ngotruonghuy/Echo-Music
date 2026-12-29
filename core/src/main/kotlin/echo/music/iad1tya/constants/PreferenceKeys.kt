@@ -105,6 +105,9 @@ val SuggestionRegionKey = stringPreferencesKey("suggestionRegion")
 // Country of the Discover charts screen; unset follows the content country
 val ChartsCountryKey = stringPreferencesKey("chartsCountry")
 
+// Country chosen on the New Releases screen; unset follows the content country
+val NewReleaseCountryKey = stringPreferencesKey("newReleaseCountry")
+
 val EnableKugouKey = booleanPreferencesKey("enableKugou")
 val FetchFasterLyricsKey = booleanPreferencesKey("fetchFasterLyrics")
 

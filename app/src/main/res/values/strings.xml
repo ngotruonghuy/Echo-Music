@@ -32,7 +32,9 @@
     <string name="your_youtube_playlists">Your YouTube playlists</string>
     <string name="similar_to">Similar to</string>
     <string name="new_release_albums">New release albums</string>
-    <string name="new_releases_country_note">New releases follow your Content Country. After changing it in Settings, pull to refresh.</string>
+    <string name="load_more_songs">Load more songs</string>
+    <string name="no_new_release_songs">No single releases found for this country.</string>
+    <string name="new_releases_country_note">Pick a country above to see its new releases. Without a pick it follows your Content Country; after changing that in Settings, pull to refresh.</string>
 
     <!-- History -->
     <string name="today">Today</string>
