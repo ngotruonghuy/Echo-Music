@@ -208,6 +208,8 @@ sealed class HomeSection(val id: String, val baseWeight: Int) {
   data class HomePageSection(val index: Int) : HomeSection("home_page_section_$index", 10)
 
   data object MoodAndGenres : HomeSection("mood_and_genres", 5)
+
+  data object NewRelease : HomeSection("new_release", 6)
 }
 
 @Composable
@@ -464,6 +466,7 @@ fun HomeScreen(
   val accountPlaylists by viewModel.accountPlaylists.collectAsState()
   val homePage by viewModel.homePage.collectAsState()
   val explorePage by viewModel.explorePage.collectAsState()
+  val newReleaseAlbums by viewModel.newReleaseAlbums.collectAsState()
   val dailyDiscover by viewModel.dailyDiscover.collectAsState()
   val communityPlaylists by viewModel.communityPlaylists.collectAsState()
 
@@ -707,6 +710,7 @@ fun HomeScreen(
       similarRecommendations,
       homePage?.sections,
       explorePage?.moodAndGenres,
+      newReleaseAlbums,
       aiRecommendedPlaylist,
       isPodcastPage,
       selectedChip,
@@ -748,6 +752,8 @@ fun HomeScreen(
 
         if (showMoodAndGenres && explorePage?.moodAndGenres != null)
           list.add(HomeSection.MoodAndGenres)
+        if (newReleaseAlbums?.isNotEmpty() == true)
+          list.add(HomeSection.NewRelease)
       }
 
       homePage?.sections?.indices?.forEach { i ->
@@ -772,6 +778,7 @@ fun HomeScreen(
               HomeSection.FromTheCommunity -> 700
               is HomeSection.SimilarRecommendation -> 600 - section.index
               HomeSection.ForgottenFavorites -> 500
+              HomeSection.NewRelease -> 450
               HomeSection.MoodAndGenres -> 400
               else -> 0
             }
@@ -1583,6 +1590,30 @@ fun HomeScreen(
                       items(rawItems.distinctBy { it.id }, key = { it.id }) { item ->
                         ytGridItem(item)
                       }
+                    }
+                  }
+                }
+              }
+            }
+            HomeSection.NewRelease -> {
+              newReleaseAlbums?.let { albums ->
+                item(key = "new_release_title") {
+                  NavigationTitle(
+                    title = stringResource(R.string.new_release_albums),
+                    onClick = { navController.navigate("new_release") },
+                    modifier = Modifier.animateItem(),
+                  )
+                }
+                item(key = "new_release_list") {
+                  LazyRow(
+                    contentPadding =
+                      WindowInsets.systemBars
+                        .only(WindowInsetsSides.Horizontal)
+                        .asPaddingValues(),
+                    modifier = Modifier.animateItem(),
+                  ) {
+                    items(albums.distinctBy { it.id }, key = { it.id }) { album ->
+                      ytGridItem(album)
                     }
                   }
                 }

@@ -1557,6 +1557,14 @@ object YouTube {
     if (code == null) {
       return innerTube.browse(WEB_REMIX, browseId = browseId, params = params).body()
     }
+    // Guest + explicit country: the stored visitorData was minted for the IP country and
+    // overrides "gl" server-side (verified live: same gl, with visitorData the feed barely
+    // changes; without it only ~34/60 top items overlap between US and VN). So for guests
+    // drop visitorData and send the chosen country as the request locale gl. Signed-in
+    // requests keep their session (visitorData + dataSyncId) untouched.
+    val isGuest = innerTube.cookie.isNullOrEmpty()
+    val localeOverride =
+      if (isGuest) YouTubeLocale(gl = code, hl = innerTube.locale.hl) else null
     return try {
       val response =
         innerTube
@@ -1565,6 +1573,9 @@ object YouTube {
             browseId = browseId,
             params = params,
             formData = BrowseBody.FormData(listOf(code)),
+            localeOverride = localeOverride,
+            visitorIdOverride = null,
+            useVisitorIdOverride = isGuest,
           )
           .body<BrowseResponse>()
       if (response.contents == null) {

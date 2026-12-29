@@ -340,6 +340,7 @@ class App : Application(), SingletonImageLoader.Factory, Configuration.Provider 
         }
         .distinctUntilChanged()
         .collect { (contentCountry, contentLanguage, appLanguage) ->
+          val previousGl = YouTube.locale.gl
           val systemLocale = Locale.getDefault()
           val effectiveAppLocale =
             appLanguage?.takeUnless { it == SYSTEM_DEFAULT }?.let { Locale.forLanguageTag(it) }
@@ -358,6 +359,20 @@ class App : Application(), SingletonImageLoader.Factory, Configuration.Provider 
                   ?: effectiveAppLocale.language.takeIf { it in LanguageCodeToName }
                   ?: "en",
             )
+
+          // A persisted visitorData pins this install to the country/IP it was first seen
+          // from, so Home/New Releases keep showing that country's shelves after the
+          // content country changes. Refresh it once the locale actually changes so
+          // YouTube re-derives the visitor from the new locale; the existing collector
+          // above persists the fresh value. Signed-in users keep their session visitor.
+          if (YouTube.locale.gl != previousGl && YouTube.cookie.isNullOrEmpty()) {
+            YouTube.visitorData = null
+            YouTube.refreshVisitorData()
+              .onSuccess { fresh ->
+                dataStore.edit { settings -> settings[VisitorDataKey] = fresh }
+              }
+              .onFailure { reportException(it) }
+          }
         }
     }
 

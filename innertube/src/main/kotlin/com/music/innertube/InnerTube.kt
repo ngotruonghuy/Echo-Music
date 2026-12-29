@@ -148,7 +148,12 @@ class InnerTube {
       }
     }
 
-  private fun HttpRequestBuilder.ytClient(client: YouTubeClient, setLogin: Boolean = false) {
+  private fun HttpRequestBuilder.ytClient(
+    client: YouTubeClient,
+    setLogin: Boolean = false,
+    visitorIdOverride: String? = null,
+    useVisitorIdOverride: Boolean = false,
+  ) {
     contentType(ContentType.Application.Json)
     headers {
       append("X-Goog-Api-Format-Version", "1")
@@ -166,7 +171,9 @@ class InnerTube {
       // URL — *require* it. Without one they answer UNPLAYABLE / LOGIN_REQUIRED with zero
       // formats. `dataSyncId` is the genuinely account-scoped identifier and stays gated on
       // `loginSupported` in YouTubeClient.toContext (`onBehalfOfUser`).
-      visitorData?.let { append("X-Goog-Visitor-Id", it) }
+      (if (useVisitorIdOverride) visitorIdOverride else visitorData)?.let {
+        append("X-Goog-Visitor-Id", it)
+      }
       if (setLogin && client.loginSupported) {
         cookie?.let { cookie ->
           append("cookie", cookie)
@@ -327,13 +334,26 @@ class InnerTube {
     continuation: String? = null,
     setLogin: Boolean = false,
     formData: BrowseBody.FormData? = null,
+    localeOverride: YouTubeLocale? = null,
+    visitorIdOverride: String? = null,
+    useVisitorIdOverride: Boolean = false,
   ) = withRetry {
     val effectiveLogin = (setLogin || useLoginForBrowse) && !cookie.isNullOrEmpty()
     httpClient.post("browse") {
-      ytClient(client, setLogin = effectiveLogin)
+      ytClient(
+        client,
+        setLogin = effectiveLogin,
+        visitorIdOverride = visitorIdOverride,
+        useVisitorIdOverride = useVisitorIdOverride,
+      )
       setBody(
         BrowseBody(
-          context = client.toContext(locale, visitorData, if (effectiveLogin) dataSyncId else null),
+          context =
+            client.toContext(
+              localeOverride ?: locale,
+              if (useVisitorIdOverride) visitorIdOverride else visitorData,
+              if (effectiveLogin) dataSyncId else null,
+            ),
           browseId = browseId,
           params = params,
           continuation = continuation,

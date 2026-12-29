@@ -18,10 +18,7 @@ import echo.music.iad1tya.utils.reportException
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @HiltViewModel
@@ -77,16 +74,11 @@ constructor(
 
   init {
     viewModelScope.launch(Dispatchers.IO) { load() }
-    // Refetch when the content country changes, instead of keeping the old country's albums.
-    viewModelScope.launch(Dispatchers.IO) {
-      context.dataStore.data
-        .map { it[ContentCountryKey] ?: SYSTEM_DEFAULT }
-        .distinctUntilChanged()
-        .drop(1)
-        .collect {
-          explorePage.value = null
-          load()
-        }
-    }
+  }
+
+  /** Reloads Explore (including New Releases) with the current content country. */
+  fun refresh() {
+    explorePage.value = null
+    viewModelScope.launch(Dispatchers.IO) { load() }
   }
 }

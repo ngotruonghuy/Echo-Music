@@ -123,6 +123,7 @@ constructor(
   val accountPlaylists = MutableStateFlow<List<PlaylistItem>?>(null)
   val homePage = MutableStateFlow<HomePage?>(null)
   val explorePage = MutableStateFlow<ExplorePage?>(null)
+  val newReleaseAlbums = MutableStateFlow<List<AlbumItem>?>(null)
   val communityPlaylists = MutableStateFlow<List<CommunityPlaylistItem>?>(null)
   val selectedChip = MutableStateFlow<HomePage.Chip?>(null)
   private val previousHomePage = MutableStateFlow<HomePage?>(null)
@@ -732,6 +733,41 @@ constructor(
       .get(ContentCountryKey)
       ?.takeIf { it.isNotBlank() && it != SYSTEM_DEFAULT }
 
+  private suspend fun loadNewReleaseAlbums() {
+    val hideExplicit = context.dataStore.get(HideExplicitKey, false)
+    YouTube.newReleaseAlbums(country = contentCountry())
+      .onSuccess { albums ->
+        val artists: MutableMap<Int, String> = mutableMapOf()
+        val favouriteArtists: MutableMap<Int, String> = mutableMapOf()
+        database.allArtistsByPlayTime().first().let { list ->
+          var favIndex = 0
+          for ((artistsIndex, artist) in list.withIndex()) {
+            artists[artistsIndex] = artist.id
+            if (artist.artist.bookmarkedAt != null) {
+              favouriteArtists[favIndex] = artist.id
+              favIndex++
+            }
+          }
+        }
+        newReleaseAlbums.value =
+          albums
+            .sortedBy { album ->
+              val artistIds = album.artists.orEmpty().mapNotNull { it.id }
+              val firstArtistKey =
+                artistIds.firstNotNullOfOrNull { artistId ->
+                  if (artistId in favouriteArtists.values) {
+                    favouriteArtists.entries.firstOrNull { it.value == artistId }?.key
+                  } else {
+                    artists.entries.firstOrNull { it.value == artistId }?.key
+                  }
+                } ?: Int.MAX_VALUE
+              firstArtistKey
+            }
+            .filterExplicit(hideExplicit)
+      }
+      .onFailure { reportException(it) }
+  }
+
   private suspend fun loadNetworkDataPhase() {
     val hideExplicit = context.dataStore.get(HideExplicitKey, false)
     val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
@@ -743,6 +779,7 @@ constructor(
         launch(Dispatchers.IO) { loadCarouselRadioSongs() }
       }
       launch(Dispatchers.IO) { getDailyDiscover() }
+      launch(Dispatchers.IO) { loadNewReleaseAlbums() }
       if (context.dataStore.get(ShowHomeCommunityKey, false)) {
         launch(Dispatchers.IO) { getCommunityPlaylists() }
       }
@@ -1106,23 +1143,6 @@ constructor(
     }
 
     viewModelScope.launch(Dispatchers.IO) { syncUtils.tryAutoSync() }
-
-    // Changing the content country must refetch Home/Explore with the new country at once;
-    // Previously the already-loaded feed (and its sections) stayed until the next restart,
-    // and YouTube ignored the request locale alone for signed-in accounts.
-    viewModelScope.launch(Dispatchers.IO) {
-      context.dataStore.data
-        .map { it[ContentCountryKey] ?: SYSTEM_DEFAULT }
-        .distinctUntilChanged()
-        .drop(1)
-        .collect {
-          selectedChip.value = null
-          previousHomePage.value = null
-          homePage.value = null
-          explorePage.value = null
-          load()
-        }
-    }
 
     viewModelScope.launch(Dispatchers.IO) {
       context.dataStore.data
