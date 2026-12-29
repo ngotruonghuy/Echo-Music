@@ -107,6 +107,7 @@ import echo.music.iad1tya.db.entities.Song
 import echo.music.iad1tya.extensions.toMediaItem
 import echo.music.iad1tya.models.MediaMetadata
 import echo.music.iad1tya.playback.queues.LocalAlbumRadio
+import echo.music.iad1tya.playback.queues.YouTubePlaylistQueue
 import echo.music.iad1tya.ui.component.cyberpunkNeonBorder
 import echo.music.iad1tya.ui.theme.NothingRed
 import echo.music.iad1tya.ui.theme.NothingTextStyles
@@ -1292,21 +1293,33 @@ fun YouTubeGridItem(
       }
 
       AlbumPlayButton(
-        visible = item is AlbumItem && !isActive,
+        visible = (item is AlbumItem || item is PlaylistItem) && !isActive,
         onClick = {
-          scope.launch(Dispatchers.IO) {
-            var albumWithSongs = database.albumWithSongs(item.id).first()
-            if (albumWithSongs?.songs.isNullOrEmpty()) {
-              YouTube.album(item.id)
-                .onSuccess { albumPage ->
-                  database.transaction { insert(albumPage) }
-                  albumWithSongs = database.albumWithSongs(item.id).first()
+          when (item) {
+            is AlbumItem ->
+              scope.launch(Dispatchers.IO) {
+                var albumWithSongs = database.albumWithSongs(item.id).first()
+                if (albumWithSongs?.songs.isNullOrEmpty()) {
+                  YouTube.album(item.id)
+                    .onSuccess { albumPage ->
+                      database.transaction { insert(albumPage) }
+                      albumWithSongs = database.albumWithSongs(item.id).first()
+                    }
+                    .onFailure { reportException(it) }
                 }
-                .onFailure { reportException(it) }
-            }
-            albumWithSongs?.let {
-              withContext(Dispatchers.Main) { playerConnection.playQueue(LocalAlbumRadio(it)) }
-            }
+                albumWithSongs?.let {
+                  withContext(Dispatchers.Main) { playerConnection.playQueue(LocalAlbumRadio(it)) }
+                }
+              }
+            // Playlists play as a whole queue, like albums do from their cards.
+            is PlaylistItem ->
+              playerConnection.playQueue(
+                YouTubePlaylistQueue(
+                  playlistId = item.id,
+                  playlistTitle = item.title,
+                )
+              )
+            else -> Unit
           }
         },
       )

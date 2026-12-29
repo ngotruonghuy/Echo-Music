@@ -60,7 +60,6 @@ import com.music.innertube.pages.LibraryContinuationPage
 import com.music.innertube.pages.LibraryPage
 import com.music.innertube.pages.MoodAndGenres
 import com.music.innertube.pages.NewReleaseAlbumPage
-import com.music.innertube.pages.NewReleaseVideoPage
 import com.music.innertube.pages.NextPage
 import com.music.innertube.pages.NextResult
 import com.music.innertube.pages.PlaylistContinuationPage
@@ -73,13 +72,22 @@ import com.music.innertube.pages.SearchResult
 import com.music.innertube.pages.SearchSuggestionPage
 import com.music.innertube.pages.SearchSummary
 import com.music.innertube.pages.SearchSummaryPage
+import com.music.innertube.utils.parseTime
 import io.ktor.client.call.body
 import io.ktor.client.statement.bodyAsText
 import java.net.Proxy
 import kotlin.random.Random
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.Json
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -918,6 +926,9 @@ object YouTube {
     }
 
   suspend fun playlist(playlistId: String): Result<PlaylistPage> = runCatching {
+    if (playlistId.startsWith("RD")) {
+      rdPlaylist(playlistId).getOrNull()?.let { return@runCatching it }
+    }
     val response =
       innerTube
         .browse(client = WEB_REMIX, browseId = "VL$playlistId", setLogin = true)
@@ -1062,6 +1073,179 @@ object YouTube {
           ?.getContinuation(),
       related = related?.ifEmpty { null },
     )
+  }
+
+  private data class WebPlaylistHeader(
+    val title: String?,
+    val author: Artist?,
+    val songCountText: String?,
+    val songCount: Int?,
+    val thumbnail: String?,
+  )
+
+  /**
+   * Radio-style "RD..." playlists (such as YouTube's "New & Trending Songs" editorial stations) are
+   * not served by the music browse page. The regular YouTube playlist page lists every track, while
+   * the music `next` queue supplies the rich song metadata for the tracks it returns.
+   */
+  private suspend fun rdPlaylist(playlistId: String): Result<PlaylistPage> = runCatching {
+    val webRoot =
+      runCatching {
+        Json.parseToJsonElement(innerTube.browse(WEB, browseId = "VL$playlistId").bodyAsText())
+      }.getOrNull()
+    val webHeader = webRoot?.let(::webPlaylistHeader)
+    val webSongs = webRoot?.let(::webPlaylistSongs).orEmpty()
+    val nextResult =
+      runCatching { next(WatchEndpoint(playlistId = playlistId)).getOrThrow() }.getOrNull()
+    val richSongs = nextResult?.items.orEmpty().associateBy { it.id }
+    val songs =
+      when {
+        webSongs.isNotEmpty() -> webSongs.map { richSongs[it.id] ?: it }
+        richSongs.isNotEmpty() -> richSongs.values.toList()
+        else -> throw IllegalStateException("Playlist unavailable")
+      }
+    val cached = newReleasePlaylistCache[playlistId]
+    PlaylistPage(
+      playlist =
+        PlaylistItem(
+          id = playlistId,
+          title =
+            cached?.title?.takeIf { it.isNotBlank() }
+              ?: webHeader?.title?.takeIf { it.isNotBlank() }
+              ?: nextResult?.title.orEmpty(),
+          author = cached?.author ?: webHeader?.author,
+          songCountText = cached?.songCountText ?: webHeader?.songCountText,
+          thumbnail = cached?.thumbnail?.takeIf { it.isNotBlank() } ?: webHeader?.thumbnail,
+          playEndpoint = WatchEndpoint(playlistId = playlistId),
+          shuffleEndpoint = null,
+          radioEndpoint = null,
+        ),
+      songs = songs.distinctBy { it.id },
+      songsContinuation = null,
+      continuation = null,
+    )
+  }
+
+  private fun jsonText(element: JsonElement?): String? {
+    val obj = element as? JsonObject ?: return null
+    return obj["simpleText"].stringOrNull()
+      ?: (obj["runs"] as? JsonArray)?.joinToString("") {
+        (it as? JsonObject)?.get("text").stringOrNull().orEmpty()
+      }
+  }
+
+  private fun webPlaylistHeader(root: JsonElement): WebPlaylistHeader? {
+    val header = findFirstJsonObject(root, "playlistHeaderRenderer") ?: return null
+    val title = jsonText(header["title"])
+    val countText = jsonText(header["numVideosText"])
+    val count = countText?.filter { it.isDigit() }?.toIntOrNull()
+    val authorRun =
+      ((header["ownerText"] as? JsonObject)?.get("runs") as? JsonArray)?.firstOrNull()
+        as? JsonObject
+    val authorName = authorRun?.get("text").stringOrNull()
+    val authorId =
+      (((authorRun?.get("navigationEndpoint") as? JsonObject)?.get("browseEndpoint")
+        as? JsonObject)?.get("browseId")).stringOrNull()
+    val thumbnails =
+      ((((header["playlistHeaderBanner"] as? JsonObject)
+        ?.get("heroPlaylistThumbnailRenderer") as? JsonObject)
+        ?.get("thumbnail") as? JsonObject)
+        ?.get("thumbnails") as? JsonArray)
+    val thumbnail =
+      thumbnails.orEmpty().lastOrNull().let { (it as? JsonObject)?.get("url").stringOrNull() }
+    return WebPlaylistHeader(
+      title = title,
+      author = authorName?.let { Artist(name = ApiText.clean(it), id = authorId) },
+      songCountText = count?.let { "$it songs" } ?: countText,
+      songCount = count,
+      thumbnail = thumbnail,
+    )
+  }
+
+  private fun webPlaylistSongs(root: JsonElement): List<SongItem> {
+    val lockups = mutableListOf<JsonObject>()
+    fun walk(node: JsonElement) {
+      when (node) {
+        is JsonObject -> {
+          (node["lockupViewModel"] as? JsonObject)?.let { lockup ->
+            if (lockup["contentType"].stringOrNull() == "LOCKUP_CONTENT_TYPE_VIDEO") {
+              lockups += lockup
+            }
+          }
+          node.values.forEach(::walk)
+        }
+        is JsonArray -> node.forEach(::walk)
+        else -> Unit
+      }
+    }
+    walk(root)
+    return lockups.mapNotNull { lockup ->
+      val id = lockup["contentId"].stringOrNull() ?: return@mapNotNull null
+      val metadata =
+        (lockup["metadata"] as? JsonObject)?.get("lockupMetadataViewModel") as? JsonObject
+          ?: return@mapNotNull null
+      val title = (metadata["title"] as? JsonObject)?.get("content").stringOrNull()
+        ?: return@mapNotNull null
+      val rows =
+        ((metadata["metadata"] as? JsonObject)?.get("contentMetadataViewModel") as? JsonObject)
+          ?.get("metadataRows") as? JsonArray
+      val firstPart =
+        ((rows?.firstOrNull() as? JsonObject)?.get("metadataParts") as? JsonArray)
+          ?.firstOrNull() as? JsonObject
+      val channel =
+        ((firstPart?.get("text") as? JsonObject)?.get("content")).stringOrNull()
+      val thumbnailViewModel =
+        (lockup["contentImage"] as? JsonObject)?.get("thumbnailViewModel") as? JsonObject
+      val thumbnail = largestThumbnailUrl(thumbnailViewModel?.get("image") as? JsonObject)
+        ?: return@mapNotNull null
+      val durationText =
+        (thumbnailViewModel?.get("overlays") as? JsonArray).orEmpty().firstNotNullOfOrNull {
+          overlay ->
+          val badges =
+            (((overlay as? JsonObject)?.get("thumbnailBottomOverlayViewModel")
+              as? JsonObject)?.get("badges") as? JsonArray).orEmpty()
+          badges.firstNotNullOfOrNull { badge ->
+            ((badge as? JsonObject)?.get("thumbnailBadgeViewModel") as? JsonObject)
+              ?.get("text")
+              .stringOrNull()
+          }
+        }
+      val artists =
+        channel
+          ?.let(::cleanWebChannelName)
+          ?.takeIf { it.isNotEmpty() }
+          ?.let { listOf(Artist(name = it, id = null)) }
+          .orEmpty()
+      SongItem(
+        id = id,
+        title = ApiText.clean(title),
+        artists = artists,
+        album = null,
+        duration = durationText?.parseTime(),
+        musicVideoType = null,
+        thumbnail = thumbnail,
+        explicit = false,
+      )
+    }
+  }
+
+  private fun cleanWebChannelName(name: String): String =
+    name.removeSuffix(" - Topic")
+      .replace(Regex(""" and \d+ more$"""), "")
+      .trim()
+
+  private fun findFirstJsonObject(element: JsonElement, key: String): JsonObject? {
+    when (element) {
+      is JsonObject -> {
+        (element[key] as? JsonObject)?.let { return it }
+        element.values.forEach { value -> findFirstJsonObject(value, key)?.let { return it } }
+      }
+      is JsonArray -> element.forEach { value ->
+        findFirstJsonObject(value, key)?.let { return it }
+      }
+      else -> Unit
+    }
+    return null
   }
 
   /** A podcast show page; [showId] is the show's playlist id (without the `MPSP` prefix). */
@@ -1308,49 +1492,299 @@ object YouTube {
     )
   }
 
+  /**
+   * New albums for a country. YouTube Music's own New Releases feed is worldwide, so for an
+   * explicit country the albums are derived from the tracks on that country's "New & Trending
+   * Songs" playlists (their album links), falling back to the worldwide feed when YouTube has no
+   * song shelf for the country or none of its tracks link an album.
+   */
   suspend fun newReleaseAlbums(country: String? = null): Result<List<AlbumItem>> =
     runCatching {
-    val response =
-      // English labels keep the release type ("Album"/"Single"/"EP") stable across locales so
-      // callers can filter Singles without depending on the UI language.
-      browseResponse(browseId = "FEmusic_new_releases_albums", country = country, language = "en")
-    response.contents
-      ?.singleColumnBrowseResultsRenderer
-      ?.tabs
-      ?.firstOrNull()
-      ?.tabRenderer
-      ?.content
-      ?.sectionListRenderer
-      ?.contents
-      ?.firstOrNull()
-      ?.gridRenderer
-      ?.items
-      ?.mapNotNull { it.musicTwoRowItemRenderer }
-      ?.mapNotNull(NewReleaseAlbumPage::fromMusicTwoRowItemRenderer)
-      .orEmpty()
+      val code = country?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+      if (code != null) {
+        val countryAlbums = countryAlbumsFromSongPlaylists(code)
+        if (countryAlbums.isNotEmpty()) return@runCatching countryAlbums
+      }
+      val response =
+        browseResponse(browseId = "FEmusic_new_releases_albums", country = country)
+      response.contents
+        ?.singleColumnBrowseResultsRenderer
+        ?.tabs
+        ?.firstOrNull()
+        ?.tabRenderer
+        ?.content
+        ?.sectionListRenderer
+        ?.contents
+        ?.firstOrNull()
+        ?.gridRenderer
+        ?.items
+        ?.mapNotNull { it.musicTwoRowItemRenderer }
+        ?.mapNotNull(NewReleaseAlbumPage::fromMusicTwoRowItemRenderer)
+        .orEmpty()
+    }
+
+  private suspend fun countryAlbumsFromSongPlaylists(country: String): List<AlbumItem> {
+    val playlists = songShelfPlaylists(country).take(4)
+    if (playlists.isEmpty()) return emptyList()
+    val tracks =
+      coroutineScope {
+          playlists
+            .map { playlist ->
+              async {
+                runCatching { next(WatchEndpoint(playlistId = playlist.id)).getOrThrow().items }
+                  .getOrNull()
+                  .orEmpty()
+              }
+            }
+            .awaitAll()
+        }
+        .flatten()
+    val albumIds =
+      tracks.mapNotNull { it.album?.id }.filter { it.startsWith("MPREb_") }.distinct().take(24)
+    if (albumIds.isEmpty()) return emptyList()
+    val semaphore = Semaphore(6)
+    return coroutineScope {
+      albumIds
+        .map { albumId ->
+          async {
+            semaphore.withPermit {
+              runCatching { album(albumId, withSongs = false).getOrThrow().album }.getOrNull()
+            }
+          }
+        }
+        .awaitAll()
+        .filterNotNull()
+    }
+  }
+
+  private const val MUSIC_CHANNEL_BROWSE_ID = "UC-9-kyTW8ZkZNDHQJ6FgpwQ"
+  private const val MUSIC_CHANNEL_HOME_PARAMS = "EghmZWF0dXJlZPIGBAoCMgA%3D"
+  private const val SONG_SHELF_CACHE_MILLIS = 5 * 60 * 1000L
+  private val NEW_MUSIC_VIDEOS_PLAYLIST_REGEX = Regex("""[?&]list=([A-Za-z0-9_-]+)""")
+  private val newReleasePlaylistCache =
+    java.util.concurrent.ConcurrentHashMap<String, PlaylistItem>()
+  private val songShelfCache = mutableMapOf<String, Pair<Long, List<PlaylistItem>>>()
+  private val NEW_MUSIC_VIDEOS_TITLES =
+    setOf(
+      "new music videos",
+      "new music video",
+      "die neuesten musikvideos",
+      "video klip terbaru",
+      "新着ミュージックビデオ",
+      "nouveaux clips",
+      "nouveaux clips vidéo",
+      "novos vídeos",
+      "novos clipes",
+      "nuevos videos musicales",
+      "nuevos vídeos musicales",
+      "videos musicales nuevos",
+      "yeni müzik videoları",
+      "أجدد الفيدوهات",
+      "nowe teledyski",
+      "새로운 뮤직비디오",
+      "최신 뮤직비디오",
+      "nuovi video musicali",
+      "новые музыкальные видео",
+    )
+
+  private suspend fun musicChannelHome(country: String): JsonElement? =
+    runCatching {
+      val body =
+        innerTube
+          .browse(
+            WEB,
+            browseId = MUSIC_CHANNEL_BROWSE_ID,
+            params = MUSIC_CHANNEL_HOME_PARAMS,
+            // English keeps shelf titles and card badges predictable; the country still comes
+            // from gl, which is what actually changes the channel's sections.
+            localeOverride = YouTubeLocale(gl = country, hl = "en"),
+          )
+          .bodyAsText()
+      Json.parseToJsonElement(body)
+    }.getOrNull()
+
+  private fun musicChannelShelves(
+    element: JsonElement,
+    predicate: (JsonObject) -> Boolean,
+  ): List<JsonObject> {
+    val result = mutableListOf<JsonObject>()
+    fun walk(node: JsonElement) {
+      when (node) {
+        is JsonObject -> {
+          (node["richShelfRenderer"] as? JsonObject)?.let { shelf ->
+            if (predicate(shelf)) result += shelf
+          }
+          node.values.forEach(::walk)
+        }
+        is JsonArray -> node.forEach(::walk)
+        else -> Unit
+      }
+    }
+    walk(element)
+    return result
   }
 
   /**
-   * YouTube Music's "New music videos" feed for [country]. Unlike the albums grid this is a real
-   * per-track feed, so the Songs view uses it directly instead of guessing Singles from labels.
+   * The "New & Trending Songs" shelf can be identified without relying on its localized title:
+   * it is the shelf holding the editorial "RELEASED" card, whose id is an "RDCLAK5uy_..."
+   * radio playlist.
+   */
+  private fun isNewTrendingSongsShelf(shelf: JsonObject): Boolean {
+    val title = shelfTitle(shelf)
+    if (title.contains("trending") && title.contains("song")) return true
+    return (shelf["contents"] as? JsonArray).orEmpty().any { entry ->
+      val lockup =
+        ((((entry as? JsonObject)?.get("richItemRenderer") as? JsonObject)?.get("content")
+          as? JsonObject)?.get("lockupViewModel") as? JsonObject) ?: return@any false
+      if (lockup["contentType"].stringOrNull() != "LOCKUP_CONTENT_TYPE_STATION") return@any false
+      val id = lockup["contentId"].stringOrNull().orEmpty()
+      if (!id.startsWith("RDCLAK5uy_")) return@any false
+      val cardTitle =
+        (((lockup["metadata"] as? JsonObject)?.get("lockupMetadataViewModel") as? JsonObject)
+          ?.get("title") as? JsonObject)
+          ?.get("content")
+          .stringOrNull()
+      cardTitle.equals("RELEASED", ignoreCase = true)
+    }
+  }
+
+  private fun shelfTitle(shelf: JsonObject): String =
+    shelf["title"]?.let { titleElement ->
+      val obj = titleElement as? JsonObject
+      obj?.get("simpleText")?.jsonPrimitive?.contentOrNull
+        ?: obj?.get("runs")?.jsonArray?.joinToString("") {
+          (it as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull.orEmpty()
+        }
+    }.orEmpty().trim().lowercase()
+
+  /**
+   * Country-specific "New & Trending Songs" playlists: the cards of that shelf on YouTube's Music
+   * page (youtube.com/music, the "Music" channel), whose shelves follow the request location
+   * (`gl`). Its cards are editorial playlists ("RELEASED", "New Rock", ...) exposed as radio-style
+   * ids ("RD..."). Returns an empty list when YouTube has no such shelf for [country] so callers
+   * can fall back to the country's charts.
+   */
+  suspend fun newReleaseSongPlaylists(country: String? = null): Result<List<PlaylistItem>> =
+    runCatching {
+      val code = country?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+        ?: return@runCatching emptyList()
+      songShelfPlaylists(code)
+    }
+
+  private suspend fun songShelfPlaylists(country: String): List<PlaylistItem> {
+    val now = System.currentTimeMillis()
+    synchronized(songShelfCache) {
+      songShelfCache[country]?.let { (cachedAt, playlists) ->
+        if (now - cachedAt < SONG_SHELF_CACHE_MILLIS) return playlists
+      }
+    }
+    val home = musicChannelHome(country) ?: return emptyList()
+    val playlists =
+      musicChannelShelves(home, ::isNewTrendingSongsShelf)
+        .flatMap(::parseSongShelfPlaylists)
+        .distinctBy { it.id }
+    if (playlists.isNotEmpty()) {
+      playlists.forEach { newReleasePlaylistCache[it.id] = it }
+      synchronized(songShelfCache) { songShelfCache[country] = now to playlists }
+    }
+    return playlists
+  }
+
+  private fun JsonElement?.stringOrNull(): String? =
+    (this as? JsonPrimitive)?.contentOrNull
+
+  private fun parseSongShelfPlaylists(shelf: JsonObject): List<PlaylistItem> =
+    (shelf["contents"] as? JsonArray).orEmpty().mapNotNull { entry ->
+      val content =
+        ((entry as? JsonObject)?.get("richItemRenderer") as? JsonObject)?.get("content")
+          as? JsonObject ?: return@mapNotNull null
+      val lockup = content["lockupViewModel"] as? JsonObject ?: return@mapNotNull null
+      val id =
+        lockup["contentId"].stringOrNull()?.takeIf { it.isNotEmpty() }
+          ?: return@mapNotNull null
+      val metadata =
+        (lockup["metadata"] as? JsonObject)?.get("lockupMetadataViewModel") as? JsonObject
+          ?: return@mapNotNull null
+      val title =
+        (metadata["title"] as? JsonObject)?.get("content").stringOrNull()
+          ?: return@mapNotNull null
+      val rows =
+        ((metadata["metadata"] as? JsonObject)?.get("contentMetadataViewModel") as? JsonObject)
+          ?.get("metadataRows") as? JsonArray
+      val firstText =
+        (((rows?.firstOrNull() as? JsonObject)?.get("metadataParts") as? JsonArray)
+          ?.firstOrNull() as? JsonObject)
+          ?.get("text") as? JsonObject
+      val authorName = firstText?.get("content").stringOrNull()
+      val authorId =
+        ((firstText?.get("commandRuns") as? JsonArray)?.firstOrNull() as? JsonObject)
+          ?.let { run ->
+            ((((run["onTap"] as? JsonObject)?.get("innertubeCommand") as? JsonObject)
+              ?.get("browseEndpoint") as? JsonObject)
+              ?.get("browseId")).stringOrNull()
+          }
+      val thumbnailViewModel =
+        ((((lockup["contentImage"] as? JsonObject)?.get("collectionThumbnailViewModel")
+          as? JsonObject)?.get("primaryThumbnail") as? JsonObject)
+          ?.get("thumbnailViewModel") as? JsonObject)
+      val thumbnail = largestThumbnailUrl(thumbnailViewModel?.get("image") as? JsonObject)
+      val songCountText =
+        (thumbnailViewModel?.get("overlays") as? JsonArray).orEmpty().firstNotNullOfOrNull {
+          overlay ->
+          val badges =
+            (((overlay as? JsonObject)?.get("thumbnailOverlayBadgeViewModel")
+              as? JsonObject)?.get("thumbnailBadges") as? JsonArray).orEmpty()
+          badges.firstNotNullOfOrNull { badge ->
+            ((badge as? JsonObject)?.get("thumbnailBadgeViewModel") as? JsonObject)
+              ?.get("text")
+              .stringOrNull()
+          }
+        }
+      PlaylistItem(
+        id = id,
+        title = title,
+        author = authorName?.let { Artist(name = ApiText.clean(it), id = authorId) },
+        songCountText = songCountText,
+        thumbnail = thumbnail,
+        playEndpoint = WatchEndpoint(playlistId = id),
+        shuffleEndpoint = null,
+        radioEndpoint = null,
+      )
+    }
+
+  private fun largestThumbnailUrl(image: JsonObject?): String? =
+    (image?.get("sources") as? JsonArray)
+      ?.mapNotNull { source ->
+        val obj = source as? JsonObject ?: return@mapNotNull null
+        val url = obj["url"].stringOrNull() ?: return@mapNotNull null
+        url to (obj["width"].stringOrNull()?.toIntOrNull() ?: 0)
+      }
+      ?.maxByOrNull { it.second }
+      ?.first
+
+  /**
+   * Country-specific "New Music Videos" playlist from YouTube's Music page. That page's shelves
+   * follow the request location (`gl`), unlike YouTube Music's global New Releases feeds. Returns
+   * an empty list when YouTube has no such shelf for [country] (e.g. the US currently shows "New
+   * This Week" instead).
    */
   suspend fun newReleaseVideos(country: String? = null): Result<List<SongItem>> = runCatching {
-    val response = browseResponse(browseId = "FEmusic_new_releases_videos", country = country)
-    response.contents
-      ?.singleColumnBrowseResultsRenderer
-      ?.tabs
-      ?.firstOrNull()
-      ?.tabRenderer
-      ?.content
-      ?.sectionListRenderer
-      ?.contents
-      ?.firstOrNull()
-      ?.gridRenderer
-      ?.items
-      ?.mapNotNull { it.musicTwoRowItemRenderer }
-      ?.mapNotNull(NewReleaseVideoPage::fromMusicTwoRowItemRenderer)
-      .orEmpty()
+    val code = country?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+      ?: return@runCatching emptyList()
+    val home = musicChannelHome(code) ?: return@runCatching emptyList()
+    val shelf =
+      musicChannelShelves(home) { shelf -> isNewMusicVideosTitle(shelfTitle(shelf)) }
+        .firstOrNull()
+        ?: return@runCatching emptyList()
+    val playlistId =
+      listOfNotNull(shelf["endpoint"], shelf["showMoreButton"]).firstNotNullOfOrNull { source ->
+        NEW_MUSIC_VIDEOS_PLAYLIST_REGEX.find(source.toString())?.groupValues?.getOrNull(1)
+      } ?: return@runCatching emptyList()
+    playlist(playlistId).getOrThrow().songs
   }
+
+  private fun isNewMusicVideosTitle(title: String): Boolean =
+    title in NEW_MUSIC_VIDEOS_TITLES || (title.contains("music video") && title.contains("new"))
 
   suspend fun moodAndGenres(): Result<List<MoodAndGenres>> = runCatching {
     val response =
@@ -1577,11 +2011,9 @@ object YouTube {
     browseId: String,
     params: String? = null,
     country: String? = null,
-    language: String? = null,
   ): BrowseResponse {
     val code = country?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
-    val hl = language?.takeIf { it.isNotBlank() } ?: innerTube.locale.hl
-    if (code == null && language == null) {
+    if (code == null) {
       return innerTube.browse(WEB_REMIX, browseId = browseId, params = params).body()
     }
     // Guest + explicit country: the stored visitorData was minted for the IP country and
@@ -1591,8 +2023,8 @@ object YouTube {
     // requests keep their session (visitorData + dataSyncId) but also send the chosen gl,
     // otherwise the picker would be a no-op for signed-in users.
     val isGuest = innerTube.cookie.isNullOrEmpty()
-    val localeOverride = YouTubeLocale(gl = code ?: innerTube.locale.gl, hl = hl)
-    val dropVisitor = isGuest && code != null
+    val localeOverride = YouTubeLocale(gl = code, hl = innerTube.locale.hl)
+    val dropVisitor = isGuest
     return try {
       val response =
         innerTube
@@ -1600,14 +2032,14 @@ object YouTube {
             WEB_REMIX,
             browseId = browseId,
             params = params,
-            formData = code?.let { BrowseBody.FormData(listOf(it)) },
+            formData = BrowseBody.FormData(listOf(code)),
             localeOverride = localeOverride,
             visitorIdOverride = null,
             useVisitorIdOverride = dropVisitor,
           )
           .body<BrowseResponse>()
       if (response.contents == null) {
-        throw IllegalStateException("Empty browse response for country $code (hl=$hl)")
+        throw IllegalStateException("Empty browse response for country $code")
       }
       response
     } catch (e: CancellationException) {

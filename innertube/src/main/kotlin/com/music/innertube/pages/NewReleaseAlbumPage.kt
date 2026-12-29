@@ -34,7 +34,6 @@ object NewReleaseAlbumPage {
         renderer.subtitleBadges?.find {
           it.musicInlineBadgeRenderer?.icon?.iconType == "MUSIC_EXPLICIT_BADGE"
         } != null,
-      releaseType = renderer.subtitle?.runs?.firstOrNull()?.text?.let(ApiText::clean),
     )
   }
 }

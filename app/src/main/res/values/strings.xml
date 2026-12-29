@@ -32,8 +32,11 @@
     <string name="your_youtube_playlists">Your YouTube playlists</string>
     <string name="similar_to">Similar to</string>
     <string name="new_release_albums">New release albums</string>
-    <string name="load_more_songs">Load more songs</string>
-    <string name="no_new_release_songs">No single releases found for this country.</string>
+    <string name="no_new_release_songs">No songs found for this country.</string>
+    <string name="new_release_songs_country_note">New songs in %1$s from the "New &amp; Trending Songs" playlists on YouTube\'s Music page, or this country\'s chart songs when YouTube has no such playlists for it.</string>
+    <string name="new_release_videos_country_note">New music videos in %1$s from YouTube\'s Music page.</string>
+    <string name="no_new_release_videos">No music videos found for this country.</string>
+    <string name="videos">Videos</string>
     <string name="new_releases_country_note">Pick a country above to see its new releases. Without a pick it follows your Content Country; after changing that in Settings, pull to refresh.</string>
 
     <!-- History -->

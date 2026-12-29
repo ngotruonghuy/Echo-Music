@@ -26,14 +26,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +68,7 @@ import echo.music.iad1tya.ui.component.YouTubeListItem
 import echo.music.iad1tya.ui.component.shimmer.GridItemPlaceHolder
 import echo.music.iad1tya.ui.component.shimmer.ShimmerHost
 import echo.music.iad1tya.ui.menu.YouTubeAlbumMenu
+import echo.music.iad1tya.ui.menu.YouTubePlaylistMenu
 import echo.music.iad1tya.ui.menu.YouTubeSongMenu
 import echo.music.iad1tya.ui.utils.backToMain
 import echo.music.iad1tya.utils.SecureSecrets
@@ -91,12 +90,15 @@ fun NewReleaseScreen(
   val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
 
   val newReleaseAlbums by viewModel.newReleaseAlbums.collectAsState()
+  val newReleaseSongPlaylists by viewModel.newReleaseSongPlaylists.collectAsState()
   val newReleaseSongs by viewModel.newReleaseSongs.collectAsState()
+  val newReleaseVideos by viewModel.newReleaseVideos.collectAsState()
   val isLoadingSongs by viewModel.isLoadingSongs.collectAsState()
-  val canLoadMoreSongs by viewModel.canLoadMoreSongs.collectAsState()
+  val isLoadingVideos by viewModel.isLoadingVideos.collectAsState()
   val selectedCountry by viewModel.selectedCountry.collectAsState()
   var showCountryPicker by rememberSaveable { mutableStateOf(false) }
-  var showSongs by rememberSaveable { mutableStateOf(false) }
+  // 0 = Albums, 1 = Songs, 2 = Videos
+  var mode by rememberSaveable { mutableStateOf(0) }
   val countryName = CountryCodeToName[selectedCountry] ?: selectedCountry.orEmpty()
 
   // Guest note: new releases follow Content Country via the request locale (visitorData is
@@ -108,18 +110,6 @@ fun NewReleaseScreen(
   val gridItemSize by rememberEnumPreference(GridItemsSizeKey, GridItemSize.BIG)
   var isRefreshing by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
   val pullRefreshState = rememberPullToRefreshState()
-
-  LaunchedEffect(showSongs, newReleaseAlbums, newReleaseSongs, canLoadMoreSongs, isLoadingSongs) {
-    if (
-      showSongs &&
-        newReleaseSongs.isEmpty() &&
-        newReleaseAlbums.isNotEmpty() &&
-        canLoadMoreSongs &&
-        !isLoadingSongs
-    ) {
-      viewModel.loadMoreSongs()
-    }
-  }
 
   PullToRefreshBox(
     isRefreshing = isRefreshing,
@@ -177,17 +167,34 @@ fun NewReleaseScreen(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
       ) {
         FilterChip(
-          selected = !showSongs,
-          onClick = { showSongs = false },
+          selected = mode == 0,
+          onClick = { mode = 0 },
           label = { Text(stringResource(R.string.albums)) },
         )
         FilterChip(
-          selected = showSongs,
-          onClick = {
-            showSongs = true
-            if (newReleaseSongs.isEmpty()) viewModel.loadMoreSongs()
-          },
+          selected = mode == 1,
+          onClick = { mode = 1 },
           label = { Text(stringResource(R.string.songs)) },
+        )
+        FilterChip(
+          selected = mode == 2,
+          onClick = { mode = 2 },
+          label = { Text(stringResource(R.string.videos)) },
+        )
+      }
+    }
+    if (mode != 0) {
+      item(key = "country_note", span = { GridItemSpan(maxLineSpan) }) {
+        Text(
+          text =
+            stringResource(
+              if (mode == 1) R.string.new_release_songs_country_note
+              else R.string.new_release_videos_country_note,
+              countryName,
+            ),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         )
       }
     }
@@ -201,7 +208,7 @@ fun NewReleaseScreen(
         )
       }
     }
-    if (!showSongs) {
+    if (mode == 0) {
       items(
         items = newReleaseAlbums.distinctBy { it.id },
         key = { it.id },
@@ -232,8 +239,36 @@ fun NewReleaseScreen(
       if (newReleaseAlbums.isEmpty()) {
         items(8) { ShimmerHost { GridItemPlaceHolder(fillMaxWidth = true) } }
       }
+    } else if (mode == 1 && newReleaseSongPlaylists.isNotEmpty()) {
+      items(
+        items = newReleaseSongPlaylists.distinctBy { it.id },
+        key = { "playlist_${it.id}" },
+      ) { playlist ->
+        YouTubeGridItem(
+          item = playlist,
+          isPlaying = isPlaying,
+          fillMaxWidth = true,
+          coroutineScope = coroutineScope,
+          modifier =
+            Modifier.combinedClickable(
+              onClick = { navController.navigate("online_playlist/${playlist.id}") },
+              onLongClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                menuState.show {
+                  YouTubePlaylistMenu(
+                    playlist = playlist,
+                    coroutineScope = coroutineScope,
+                    onDismiss = menuState::dismiss,
+                  )
+                }
+              },
+            ),
+        )
+      }
     } else {
-      newReleaseSongs.distinctBy { it.id }.forEach { song ->
+      val list = if (mode == 1) newReleaseSongs else newReleaseVideos
+      val isLoading = if (mode == 1) isLoadingSongs else isLoadingVideos
+      list.distinctBy { it.id }.forEach { song ->
         item(key = "song_${song.id}", span = { GridItemSpan(maxLineSpan) }) {
           YouTubeListItem(
             item = song,
@@ -288,7 +323,7 @@ fun NewReleaseScreen(
         }
       }
 
-      if (showSongs && isLoadingSongs) {
+      if (isLoading) {
         item(key = "songs_loading", span = { GridItemSpan(maxLineSpan) }) {
           Box(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -299,16 +334,14 @@ fun NewReleaseScreen(
         }
       }
 
-      if (
-        showSongs &&
-          newReleaseSongs.isEmpty() &&
-          !isLoadingSongs &&
-          !canLoadMoreSongs &&
-          newReleaseAlbums.isNotEmpty()
-      ) {
+      if (list.isEmpty() && !isLoading) {
         item(key = "songs_empty", span = { GridItemSpan(maxLineSpan) }) {
           Text(
-            text = stringResource(R.string.no_new_release_songs),
+            text =
+              stringResource(
+                if (mode == 1) R.string.no_new_release_songs
+                else R.string.no_new_release_videos,
+              ),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp),
@@ -316,20 +349,6 @@ fun NewReleaseScreen(
         }
       }
 
-      if (showSongs && canLoadMoreSongs && !isLoadingSongs) {
-        item(key = "songs_load_more", span = { GridItemSpan(maxLineSpan) }) {
-          TextButton(
-            onClick = { viewModel.loadMoreSongs() },
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Text(stringResource(R.string.load_more_songs))
-          }
-        }
-      }
-
-      if (newReleaseAlbums.isEmpty()) {
-        items(8) { ShimmerHost { GridItemPlaceHolder(fillMaxWidth = true) } }
-      }
     }
   }
   }

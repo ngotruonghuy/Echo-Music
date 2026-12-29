@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.datastore.preferences.core.edit
 import com.music.innertube.YouTube
 import com.music.innertube.models.AlbumItem
+import com.music.innertube.models.PlaylistItem
 import com.music.innertube.models.SongItem
 import com.music.innertube.models.filterExplicit
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -18,20 +19,13 @@ import echo.music.iad1tya.constants.SYSTEM_DEFAULT
 import echo.music.iad1tya.db.MusicDatabase
 import echo.music.iad1tya.utils.dataStore
 import echo.music.iad1tya.utils.get
-import echo.music.iad1tya.utils.reportException
 import javax.inject.Inject
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
-
-private const val SINGLE_BATCH_SIZE = 12
 
 @HiltViewModel
 class NewReleaseViewModel
@@ -47,19 +41,27 @@ constructor(
   private val _selectedCountry = MutableStateFlow<String?>(null)
   val selectedCountry = _selectedCountry.asStateFlow()
 
-  /** Tracks from the country's Single releases, loaded in batches when Songs is opened. */
+  /** Country "New & Trending Songs" playlists from YouTube's Music page (youtube.com/music). */
+  private val _newReleaseSongPlaylists = MutableStateFlow<List<PlaylistItem>>(emptyList())
+  val newReleaseSongPlaylists = _newReleaseSongPlaylists.asStateFlow()
+
+  /**
+   * Country chart songs, shown as a flat list when YouTube has no "New & Trending Songs" shelf for
+   * the picked country.
+   */
   private val _newReleaseSongs = MutableStateFlow<List<SongItem>>(emptyList())
   val newReleaseSongs = _newReleaseSongs.asStateFlow()
+
+  /** Country music videos from the "New Music Videos" shelf on YouTube's Music page. */
+  private val _newReleaseVideos = MutableStateFlow<List<SongItem>>(emptyList())
+  val newReleaseVideos = _newReleaseVideos.asStateFlow()
 
   private val _isLoadingSongs = MutableStateFlow(false)
   val isLoadingSongs = _isLoadingSongs.asStateFlow()
 
-  private val _canLoadMoreSongs = MutableStateFlow(false)
-  val canLoadMoreSongs = _canLoadMoreSongs.asStateFlow()
+  private val _isLoadingVideos = MutableStateFlow(false)
+  val isLoadingVideos = _isLoadingVideos.asStateFlow()
 
-  private var songsLoadedCount = 0
-  private var songsGeneration = 0
-  private var songsJob: Job? = null
   private var loadJob: Job? = null
   private var loadGeneration = 0
 
@@ -75,111 +77,100 @@ constructor(
       ?: contentCountry()
       ?: YouTube.locale.gl.uppercase()
 
-  private fun resetSongs() {
-    songsJob?.cancel()
-    songsGeneration++
-    songsLoadedCount = 0
-    _newReleaseSongs.value = emptyList()
-    _isLoadingSongs.value = false
-    _canLoadMoreSongs.value = false
-  }
-
   private fun reload() {
     loadJob?.cancel()
     val generation = ++loadGeneration
     loadJob =
       viewModelScope.launch {
-        resetSongs()
+        _newReleaseSongPlaylists.value = emptyList()
+        _newReleaseSongs.value = emptyList()
+        _newReleaseVideos.value = emptyList()
+        _isLoadingSongs.value = true
+        _isLoadingVideos.value = true
         val country = _selectedCountry.value ?: defaultCountry().also { _selectedCountry.value = it }
-        val result = YouTube.newReleaseAlbums(country = country)
         val hiddenExplicit = context.dataStore.get(HideExplicitKey, false)
-        val videos = YouTube.newReleaseVideos(country = country).getOrNull()
-        if (generation != loadGeneration) return@launch
-        if (videos != null) {
-          _newReleaseSongs.value =
-            if (hiddenExplicit) videos.filterNot { it.explicit } else videos
+        val explicitFiltered: (List<SongItem>) -> List<SongItem> = { list ->
+          if (hiddenExplicit) list.filterNot { it.explicit } else list
         }
-        result
-          .onSuccess { albums ->
-            val artists: MutableMap<Int, String> = mutableMapOf()
-            val favouriteArtists: MutableMap<Int, String> = mutableMapOf()
-            database.allArtistsByPlayTime().first().let { list ->
-              var favIndex = 0
-              for ((artistsIndex, artist) in list.withIndex()) {
-                artists[artistsIndex] = artist.id
-                if (artist.artist.bookmarkedAt != null) {
-                  favouriteArtists[favIndex] = artist.id
-                  favIndex++
-                }
+
+        val playlistsDeferred = async {
+          YouTube.newReleaseSongPlaylists(country = country).getOrNull().orEmpty()
+        }
+        val albumsDeferred = async {
+          // Albums are derived from the song playlists; reuse the shelf fetched above.
+          playlistsDeferred.await()
+          val albums = YouTube.newReleaseAlbums(country = country).getOrNull().orEmpty()
+          val artists: MutableMap<Int, String> = mutableMapOf()
+          val favouriteArtists: MutableMap<Int, String> = mutableMapOf()
+          database.allArtistsByPlayTime().first().let { list ->
+            var favIndex = 0
+            for ((artistsIndex, artist) in list.withIndex()) {
+              artists[artistsIndex] = artist.id
+              if (artist.artist.bookmarkedAt != null) {
+                favouriteArtists[favIndex] = artist.id
+                favIndex++
               }
             }
-            if (generation != loadGeneration) return@launch
-            val filteredAlbums =
-              albums
-                .sortedBy { album ->
-                  val artistIds = album.artists.orEmpty().mapNotNull { it.id }
-                  val firstArtistKey =
-                    artistIds.firstNotNullOfOrNull { artistId ->
-                      if (artistId in favouriteArtists.values) {
-                        favouriteArtists.entries.firstOrNull { it.value == artistId }?.key
-                      } else {
-                        artists.entries.firstOrNull { it.value == artistId }?.key
-                      }
-                    } ?: Int.MAX_VALUE
-                  firstArtistKey
-                }
-                .filterExplicit(hiddenExplicit)
-            _newReleaseAlbums.value = filteredAlbums
-            _canLoadMoreSongs.value = filteredAlbums.any { isSingle(it) }
           }
-          .onFailure { reportException(it) }
-      }
-  }
-
-  private fun isSingle(album: AlbumItem): Boolean =
-    album.releaseType.equals("Single", ignoreCase = true)
-
-  /** Loads the next batch of tracks from Single releases, for the Songs view. */
-  fun loadMoreSongs() {
-    if (_isLoadingSongs.value) return
-    val singles = _newReleaseAlbums.value.filter(::isSingle)
-    val batch = singles.drop(songsLoadedCount).take(SINGLE_BATCH_SIZE)
-    if (batch.isEmpty()) {
-      _canLoadMoreSongs.value = false
-      return
-    }
-    songsLoadedCount += batch.size
-    _canLoadMoreSongs.value = songsLoadedCount < singles.size
-    _isLoadingSongs.value = true
-    val generation = songsGeneration
-    val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-    songsJob =
-      viewModelScope.launch {
-        try {
-          val semaphore = Semaphore(4)
-          val tracks =
-            coroutineScope {
-              batch
-                .map { single ->
-                  async {
-                    semaphore.withPermit {
-                      YouTube.playlist(single.playlistId)
-                        .getOrNull()
-                        ?.songs
-                        .orEmpty()
-                        .let { songs -> if (hideExplicit) songs.filterNot { it.explicit } else songs }
-                    }
+          albums
+            .sortedBy { album ->
+              val artistIds = album.artists.orEmpty().mapNotNull { it.id }
+              val firstArtistKey =
+                artistIds.firstNotNullOfOrNull { artistId ->
+                  if (artistId in favouriteArtists.values) {
+                    favouriteArtists.entries.firstOrNull { it.value == artistId }?.key
+                  } else {
+                    artists.entries.firstOrNull { it.value == artistId }?.key
                   }
-                }
-                .awaitAll()
-                .flatten()
+                } ?: Int.MAX_VALUE
+              firstArtistKey
             }
-          if (generation != songsGeneration) return@launch
-          _newReleaseSongs.value =
-            (_newReleaseSongs.value + tracks).distinctBy { it.id }
-        } finally {
-          if (generation == songsGeneration) _isLoadingSongs.value = false
+            .filterExplicit(hiddenExplicit)
         }
+        val videosDeferred = async {
+          YouTube.newReleaseVideos(country = country)
+            .getOrNull()
+            .orEmpty()
+            .distinctBy { it.id }
+            .let(explicitFiltered)
+        }
+
+        // Songs tab: the country's playlists when YouTube has that shelf, otherwise the country's
+        // chart songs ("Trending 20 <Country>", whose audio playlists start with "OLAK5uy_") as a
+        // flat list.
+        val playlists = playlistsDeferred.await()
+        if (generation != loadGeneration) return@launch
+        _newReleaseSongPlaylists.value = playlists
+        val songs =
+          if (playlists.isNotEmpty()) {
+            emptyList()
+          } else {
+            val songPlaylists =
+              YouTube.getChartsPage(country = country)
+                .getOrNull()
+                ?.sections
+                .orEmpty()
+                .flatMap { it.items }
+                .filterIsInstance<PlaylistItem>()
+                .filter { it.id.startsWith("OLAK5uy_") }
+                .distinctBy { it.id }
+            songPlaylists
+              .flatMap { playlist -> YouTube.playlist(playlist.id).getOrNull()?.songs.orEmpty() }
+              .distinctBy { it.id }
+              .let(explicitFiltered)
+          }
+        if (generation != loadGeneration) return@launch
+        _newReleaseSongs.value = songs
+        _isLoadingSongs.value = false
+
+        val albums = albumsDeferred.await()
+        if (generation != loadGeneration) return@launch
+        _newReleaseAlbums.value = albums
+
+        val videos = videosDeferred.await()
+        if (generation != loadGeneration) return@launch
+        _newReleaseVideos.value = videos
+        _isLoadingVideos.value = false
       }
   }
 
